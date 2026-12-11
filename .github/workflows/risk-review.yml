@@ -1,0 +1,66 @@
+name: PR risk assessment
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_run:
+    workflows: [Risk review events, CI]
+    types: [completed]
+  schedule:
+    - cron: '7,17,27,37,47,57 * * * *'
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: PR number (empty to reconcile all open PRs)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  actions: read
+  checks: write
+
+concurrency:
+  group: pr-risk-assessment
+  cancel-in-progress: false
+
+jobs:
+  assess:
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request && github.event.sender.type != 'Bot')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Never check out the PR: this job has the model secret and Checks write access.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Assess current PR context
+        run: python3 scripts/risk_review.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_GRAPHQL_URL: ${{ github.graphql_url }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number || '' }}
+          RISK_FORCE: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
+          AIVAR_BASE_URL: ${{ vars.AIVAR_BASE_URL }}
+          AIVAR_MODEL: ${{ vars.AIVAR_MODEL }}
+          AIVAR_API_KEY: ${{ secrets.AIVAR_API_KEY }}
+      - name: Retain assessment audit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: risk-assessments-${{ github.run_id }}-${{ github.run_attempt }}
+          path: risk-results/
+          if-no-files-found: ignore
+          retention-days: 14

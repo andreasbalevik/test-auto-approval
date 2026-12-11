@@ -1,0 +1,13 @@
+{
+  "name": "pr-risk-todo-example",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test frontend/*.test.js",
+    "start": "python3 -m http.server 8000 --bind 127.0.0.1"
+  },
+  "dependencies": {
+    "@digdir/designsystemet-css": "1.24.1"
+  }
+}

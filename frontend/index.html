@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="nb" data-color-scheme="light" data-size="md" data-color="accent">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Oppgaveliste</title>
+    <link rel="stylesheet" href="../node_modules/@digdir/designsystemet-css/dist/src/index.css">
+    <link rel="stylesheet" href="../node_modules/@digdir/designsystemet-css/dist/theme/designsystemet.css">
+    <link rel="stylesheet" href="styles.css">
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1 class="ds-heading" data-size="lg">Oppgaveliste</h1>
+        <p class="ds-paragraph">Legg til en oppgave og merk den som ferdig. Listen tømmes når du laster siden på nytt.</p>
+      </header>
+      <form id="todo-form" novalidate>
+        <div class="ds-field">
+          <label class="ds-label" for="todo-title">Ny oppgave</label>
+          <input class="ds-input" id="todo-title" name="title" type="text" maxlength="120" required aria-describedby="todo-error">
+          <p class="ds-validation-message" id="todo-error" role="alert" hidden></p>
+        </div>
+        <button class="ds-button" type="submit">Legg til</button>
+      </form>
+      <section aria-labelledby="list-heading">
+        <h2 class="ds-heading" data-size="sm" id="list-heading">Dine oppgaver</h2>
+        <p class="ds-paragraph" id="empty-message">Ingen oppgaver ennå.</p>
+        <ul id="todo-list"></ul>
+        <p class="ds-paragraph" id="todo-status" role="status" aria-live="polite"></p>
+      </section>
+      <noscript>Du må aktivere JavaScript for å bruke oppgavelisten.</noscript>
+    </main>
+  </body>
+</html>

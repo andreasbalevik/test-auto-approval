@@ -1,0 +1,350 @@
+"""Pure, fail-closed phase-one assessment policy. No GitHub mutations live here."""
+
+import hashlib
+import json
+import re
+
+ENGINE_VERSION = "phase1-2"
+EXPECTED_CI_WORKFLOW = ".github/workflows/ci.yml"
+EXPECTED_CI_NAME = "CI"
+EXPECTED_TEST_JOB = "Tests"
+CHECK_NAME = "PR risk assessment"
+DISCLAIMER = "Candidate only; human approval required in phase 1"
+STATUSES = {"PASS", "CONCERN", "FAIL", "UNKNOWN"}
+COPILOT_LOGINS = {"copilot-pull-request-reviewer[bot]", "copilot"}
+NOTIFICATION_CHECKS = {
+    CHECK_NAME.lower(), "risk-review", "assess-risk", "risk event notification",
+    "review event notification", "risk review events",
+}
+SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
+
+
+class AssessmentError(Exception):
+    """An intentionally content-free error safe to print or put in a Check."""
+
+
+def is_copilot(review):
+    if "is_copilot_code_review" in review:
+        return review["is_copilot_code_review"] is True
+
+    return is_copilot_author(review.get("user", {}))
+
+
+def is_copilot_author(author):
+    return (
+        author.get("type") == "Bot"
+        and author.get("login", "").lower() in COPILOT_LOGINS
+    )
+
+
+def current_copilot_reviews(context):
+    return [
+        review for review in context["reviews"]
+        if is_copilot(review)
+        and review.get("commit_id") == context["pr"]["head_sha"]
+        and review.get("state") not in {None, "PENDING"}
+        and review.get("submitted_at")
+    ]
+
+
+def copilot_findings(context):
+    reviews = {str(review["id"]): review for review in context["reviews"] if is_copilot(review)}
+    findings = []
+
+    for review_id, review in reviews.items():
+        if review.get("body", "").strip():
+            findings.append({"id": "review:" + review_id, "kind": "review", "data": review})
+
+    for comment in context["review_comments"]:
+        if (
+            str(comment.get("pull_request_review_id")) in reviews
+            or is_copilot_author(comment.get("user", {}))
+        ) and comment.get("body", "").strip():
+            findings.append({
+                "id": "review_comment:" + str(comment["id"]),
+                "kind": "review_comment", "data": comment,
+            })
+
+    # GraphQL can expose comments no longer present in the REST listing.
+    rest_ids = {str(comment["id"]) for comment in context["review_comments"]}
+    for thread in context["threads"]:
+        for comment in thread["comments"]:
+            author = comment.get("author") or {}
+            if (
+                comment.get("body", "").strip()
+                and author.get("__typename") == "Bot"
+                and author.get("login", "").lower() in COPILOT_LOGINS
+                and str(comment.get("databaseId")) not in rest_ids
+            ):
+                findings.append({
+                    "id": "thread_comment:" + str(comment["id"]),
+                    "kind": "thread_comment", "data": comment,
+                })
+
+    return findings
+
+
+def is_control_plane(path):
+    lowered = path.lower()
+    return (
+        lowered.startswith((".github/", "scripts/", "tests/risk", "tests/test_risk"))
+        or lowered in {
+            "codeowners", ".aivar.json", "aivar.json", "risk-policy.json",
+            "package.json", "package-lock.json",
+        }
+        or any(term in lowered for term in (
+            "aivar", "risk_config", "risk-config", "approval", "model_config", "model-config",
+        ))
+        or lowered.rsplit("/", 1)[-1] in {"model.json", "model.yml", "model.yaml", ".env"}
+    )
+
+
+def ci_status(context):
+    checks = context["ci"]
+    if not checks:
+        return "UNKNOWN", "No independent CI evidence is available."
+
+    if any(item["state"] == "FAIL" for item in checks):
+        return "FAIL", "An independent CI check or status failed."
+
+    if any(item["state"] != "PASS" for item in checks):
+        return "UNKNOWN", "Independent CI is pending or has no successful result."
+
+    if not any(is_expected_test_ci(item, context) for item in checks):
+        return "UNKNOWN", "No successful Tests job has verified GitHub Actions CI workflow provenance."
+
+    return "PASS", "Verified repository CI Tests and independent CI completed successfully."
+
+
+def is_expected_test_ci(item, context):
+    provenance = item.get("test_provenance") or {}
+    sha = item.get("sha")
+    return (
+        item.get("kind") == "check" and item.get("name") == EXPECTED_TEST_JOB
+        and item.get("state") == "PASS"
+        and sha in {context["pr"]["head_sha"], context["pr"].get("merge_sha")}
+        and provenance.get("repository") == context.get("repository")
+        and bool(context.get("repository"))
+        and provenance.get("workflow_path") == EXPECTED_CI_WORKFLOW
+        and provenance.get("workflow_name") == EXPECTED_CI_NAME
+        and provenance.get("app_slug") == "github-actions"
+        and provenance.get("check_run_id") == str(item.get("id"))
+        and provenance.get("run_head_sha") == sha
+        and provenance.get("suite_head_sha") == sha
+        and provenance.get("job_head_sha") == sha
+        and provenance.get("run_status") == "completed"
+        and provenance.get("run_conclusion") == "success"
+        and provenance.get("job_status") == "completed"
+        and provenance.get("job_conclusion") == "success"
+    )
+
+
+def risk_from_questions(questions):
+    statuses = {question["status"] for question in questions.values()}
+    if "FAIL" in statuses:
+        return "HIGH"
+    if "UNKNOWN" in statuses:
+        return "UNKNOWN"
+    if "CONCERN" in statuses:
+        return "MEDIUM"
+
+    return "LOW"
+
+
+def unknown_assessment(head_sha, reason):
+    questions = {
+        "q" + str(index): {"status": "UNKNOWN", "reason": reason, "references": []}
+        for index in range(1, 6)
+    }
+    return {
+        "commit_sha": head_sha, "questions": questions,
+        "finding_dispositions": [], "risk": "UNKNOWN",
+    }
+
+
+def reference_catalog(context):
+    catalog = set()
+    for key, kind in (("reviews", "review"), ("review_comments", "review_comment"),
+                      ("issue_comments", "issue_comment")):
+        for item in context[key]:
+            catalog.add((kind, str(item["id"])))
+
+    for thread in context["threads"]:
+        catalog.add(("thread", str(thread["id"])))
+        for comment in thread["comments"]:
+            catalog.add(("thread_comment", str(comment["id"])))
+
+    for item in context["ci"]:
+        catalog.add((item["kind"], str(item["id"])))
+
+    return catalog
+
+
+def validate_reference(reference, context, catalog):
+    if not isinstance(reference, dict):
+        raise AssessmentError("Invalid evidence reference.")
+
+    if set(reference) == {"path", "line", "commit_sha"}:
+        sha = reference["commit_sha"]
+        path = reference["path"]
+        line = reference["line"]
+        source = context["sources"].get(sha, {}).get(path)
+        if (
+            source is None or type(line) is not int
+            or not 1 <= line <= len(source.splitlines())
+        ):
+            raise AssessmentError("Evidence does not identify captured source lines.")
+        return
+
+    if set(reference) == {"kind", "id"}:
+        if (reference["kind"], str(reference["id"])) in catalog:
+            return
+
+    raise AssessmentError("Evidence does not identify captured context.")
+
+
+def validate_references(references, context, catalog):
+    if not isinstance(references, list) or not references:
+        raise AssessmentError("Assessment is missing evidence.")
+
+    for reference in references:
+        validate_reference(reference, context, catalog)
+
+
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise AssessmentError("Duplicate JSON keys are not permitted.")
+        result[key] = value
+
+    return result
+
+
+def parse_assessment(raw, context):
+    try:
+        result = json.loads(raw, object_pairs_hook=unique_json_object)
+        if not isinstance(result, dict) or set(result) != {
+            "commit_sha", "questions", "finding_dispositions",
+        }:
+            raise AssessmentError("Invalid assessment schema.")
+        if result["commit_sha"] != context["pr"]["head_sha"]:
+            raise AssessmentError("Assessment SHA does not match the captured head.")
+        questions = result["questions"]
+        if not isinstance(questions, dict) or set(questions) != {"q1", "q2", "q3", "q4", "q5"}:
+            raise AssessmentError("Assessment must contain exactly Q1 through Q5.")
+        catalog = reference_catalog(context)
+
+        for question in questions.values():
+            if not isinstance(question, dict) or set(question) != {"status", "reason", "references"}:
+                raise AssessmentError("Invalid question schema.")
+            if question["status"] not in STATUSES:
+                raise AssessmentError("Invalid question status.")
+            if (not isinstance(question["reason"], str) or not question["reason"].strip()
+                    or len(question["reason"]) > 2000):
+                raise AssessmentError("Assessment is missing a reason.")
+            validate_references(question["references"], context, catalog)
+
+        dispositions = result["finding_dispositions"]
+        if not isinstance(dispositions, list):
+            raise AssessmentError("Invalid finding dispositions.")
+        expected_ids = {finding["id"] for finding in copilot_findings(context)}
+        actual_ids = []
+
+        for disposition in dispositions:
+            if not isinstance(disposition, dict) or set(disposition) != {
+                "finding_id", "disposition", "reason", "references",
+            }:
+                raise AssessmentError("Invalid finding disposition schema.")
+            actual_ids.append(disposition["finding_id"])
+            if disposition["disposition"] not in {
+                "fixed", "technically_justified", "unresolved", "unverifiable",
+            }:
+                raise AssessmentError("Invalid finding disposition.")
+            if (not isinstance(disposition["reason"], str) or not disposition["reason"].strip()
+                    or len(disposition["reason"]) > 2000):
+                raise AssessmentError("Finding disposition is missing a reason.")
+            validate_references(disposition["references"], context, catalog)
+            if disposition["disposition"] in {"fixed", "technically_justified"}:
+                if not any(
+                    reference.get("commit_sha") == context["pr"]["head_sha"]
+                    for reference in disposition["references"]
+                ):
+                    raise AssessmentError("Handled finding requires head source evidence.")
+
+        if len(actual_ids) != len(set(actual_ids)) or set(actual_ids) != expected_ids:
+            raise AssessmentError("Every Copilot finding must be dispositioned exactly once.")
+
+        if not expected_ids and not any(
+            reference.get("kind") == "review"
+            and str(reference.get("id")) in {
+                str(review["id"]) for review in current_copilot_reviews(context)
+            }
+            for reference in questions["q1"]["references"]
+        ):
+            raise AssessmentError("Q1 with no findings requires current Copilot review evidence.")
+
+        for name in ("q2", "q3", "q5"):
+            if context["pr"]["changed_files"] and not any(
+                "path" in reference for reference in questions[name]["references"]
+            ):
+                raise AssessmentError("Code analysis requires captured source evidence.")
+        if not any(reference.get("kind") in {"check", "status"}
+                   for reference in questions["q4"]["references"]):
+            raise AssessmentError("Q4 requires independent CI evidence.")
+
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise AssessmentError("Invalid structured model response.") from None
+
+    return enforce_policy(result, context)
+
+
+def enforce_policy(result, context):
+    questions = result["questions"]
+    if not current_copilot_reviews(context):
+        questions["q1"] = {
+            "status": "UNKNOWN", "reason": "No submitted Copilot review matches the head SHA.",
+            "references": [],
+        }
+
+    for disposition in result["finding_dispositions"]:
+        if disposition["disposition"] in {"unresolved", "unverifiable"}:
+            status = "FAIL" if disposition["disposition"] == "unresolved" else "UNKNOWN"
+            if questions["q1"]["status"] != "FAIL":
+                questions["q1"] = {
+                    "status": status, "reason": "A Copilot finding is " + disposition["disposition"] + ".",
+                    "references": disposition["references"],
+                }
+
+    protected = [
+        file["filename"] for file in context["pr"]["changed_files"]
+        if is_control_plane(file["filename"]) or is_control_plane(file.get("previous_filename", ""))
+    ]
+    if protected and questions["q3"]["status"] == "PASS":
+        questions["q3"]["status"] = "CONCERN"
+        questions["q3"]["reason"] = "Control-plane files changed; independent human review is required."
+
+    status, reason = ci_status(context)
+    if status != "PASS" and questions["q4"]["status"] != "FAIL":
+        questions["q4"]["status"] = status
+        questions["q4"]["reason"] = reason
+
+    result["risk"] = risk_from_questions(questions)
+    return result
+
+
+def fingerprint(context, model_identity):
+    def stable(value):
+        if isinstance(value, dict):
+            return {
+                key: stable(item) for key, item in value.items()
+                if key not in {"started_at", "completed_at"}
+            }
+        if isinstance(value, list):
+            items = [stable(item) for item in value]
+            return sorted(items, key=lambda item: json.dumps(item, sort_keys=True))
+        return value
+
+    payload = {"context": stable(context), "model": model_identity, "engine": ENGINE_VERSION}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()

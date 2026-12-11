@@ -1,0 +1,6 @@
+.codegraph/
+node_modules/
+__pycache__/
+*.pyc
+risk-results/
+.DS_Store

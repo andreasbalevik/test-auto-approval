@@ -1,0 +1,63 @@
+body {
+  margin: 0;
+  font-family: var(--ds-font-family);
+  color: var(--ds-color-neutral-text-default);
+  background: var(--ds-color-neutral-background-default);
+}
+
+main {
+  box-sizing: border-box;
+  max-inline-size: 44rem;
+  margin-inline: auto;
+  padding: var(--ds-size-8);
+  display: grid;
+  gap: var(--ds-size-8);
+}
+
+header, section, form {
+  display: grid;
+  gap: var(--ds-size-4);
+}
+
+form > button {
+  inline-size: fit-content;
+}
+
+#todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--ds-size-4);
+}
+
+.todo-item {
+  display: flex;
+  align-items: center;
+  gap: var(--ds-size-4);
+  border-block-end: var(--ds-border-width-default) solid var(--ds-color-neutral-border-subtle);
+  padding-block-end: var(--ds-size-4);
+}
+
+.todo-item label {
+  display: flex;
+  align-items: center;
+  gap: var(--ds-size-2);
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.todo-item input:checked + span {
+  text-decoration: line-through;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+@media (max-width: 30rem) {
+  main {
+    padding: var(--ds-size-4);
+  }
+}
