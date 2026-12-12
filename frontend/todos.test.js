@@ -10,6 +10,12 @@ describe('Oppgavelisten', () => {
     assert.equal(existing.length, 1);
   });
 
+  it('godtar en oppgave på nøyaktig 120 tegn', () => {
+    const title = 'a'.repeat(120);
+    const result = addTodo([], title, 1);
+    assert.equal(result[0].title, title);
+  });
+
   it('avviser tomme og for lange oppgaver uten å endre listen', () => {
     const todos = [];
     assert.throws(() => addTodo(todos, '   ', 1), /Skriv inn/);
