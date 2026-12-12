@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 
-ENGINE_VERSION = "phase1-2"
+ENGINE_VERSION = "phase1-3"
 EXPECTED_CI_WORKFLOW = ".github/workflows/ci.yml"
 EXPECTED_CI_NAME = "CI"
 EXPECTED_TEST_JOB = "Tests"
@@ -42,9 +42,33 @@ def current_copilot_reviews(context):
         review for review in context["reviews"]
         if is_copilot(review)
         and review.get("commit_id") == context["pr"]["head_sha"]
-        and review.get("state") not in {None, "PENDING"}
+        and review.get("state") in {"COMMENTED", "APPROVED", "CHANGES_REQUESTED"}
         and review.get("submitted_at")
     ]
+
+
+class Waiting(Exception):
+    """The PR is not ready for assessment yet."""
+
+
+def require_reviews(context):
+    if not current_copilot_reviews(context):
+        raise Waiting("Venter på Copilot-review av siste commit.")
+
+    if any(thread.get("isResolved") is not True for thread in context["threads"]):
+        raise Waiting("Alle reviewtråder må være løst, også eldre tråder.")
+
+    # GitHub returns reviews chronologically. Comments do not lift a change request.
+    blocking = set()
+    for review in context["reviews"]:
+        author = (review.get("user") or {}).get("login")
+        if review["state"] == "CHANGES_REQUESTED":
+            blocking.add(author)
+        elif author and review["state"] == "APPROVED":
+            blocking.discard(author)
+
+    if blocking:
+        raise Waiting("Det finnes aktive krav om endringer.")
 
 
 def copilot_findings(context):
@@ -72,8 +96,10 @@ def copilot_findings(context):
             author = comment.get("author") or {}
             if (
                 comment.get("body", "").strip()
-                and author.get("__typename") == "Bot"
-                and author.get("login", "").lower() in COPILOT_LOGINS
+                and (comment.get("isCopilotCodeReview") is True or (
+                    author.get("__typename") == "Bot"
+                    and author.get("login", "").lower() in COPILOT_LOGINS
+                ))
                 and str(comment.get("databaseId")) not in rest_ids
             ):
                 findings.append({

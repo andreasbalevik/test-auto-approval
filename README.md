@@ -1,8 +1,14 @@
-# PR-risikovurdering og TODO-eksempel
+# Approval Gate i observasjonsmodus
 
-Fase 1: GitHub Actions vurderer PR-er med DeepSeek via et konfigurerbart Aivar-API. En Check viser fem begrunnede svar og risikoen `LOW`, `MEDIUM`, `HIGH` eller `UNKNOWN`.
+GitHub Actions venter på Copilot-review, løste tråder og grønn CI før Aivar vurderer PR-en. Boten oppdaterer én kommentar i PR-en og publiserer detaljene i **PR risk assessment**. Ingen PR godkjennes eller merges automatisk.
 
-**Ingen PR godkjennes eller merges automatisk.** `LOW` betyr kandidat for senere auto-approval; menneskelig godkjenning er fortsatt nødvendig. Denne versjonen endrer ikke branch protection, rulesets eller Copilot-innstillinger.
+| Status | Hva skjer? |
+|---|---|
+| `WAITING` | Venter på en PR som er klar for review, fullført Copilot-review av siste commit, alle tråder løst, ingen aktive endringskrav og verifisert grønn CI. Ingen modellkall. En tidligere kommentar oppdateres, ellers er boten stille. Se Actions-loggen for årsaken. |
+| `APPROVED` | Alle fem spørsmål fikk `PASS`. PR-en ville blitt godkjent automatisk. |
+| `MANUAL_REVIEW` | Risiko, usikkerhet eller feil ved innhenting eller vurdering krever menneskelig gjennomgang. |
+
+Alle reviewtråder teller, også eldre tråder og tråder fra mennesker. Copilot kan fullføre uten funn. Etter en ny commit må Copilot gjennomgå den nye versjonen. Når alle trådene er løst, går boten videre til å undersøke om funnet faktisk er håndtert.
 
 ## Kjør lokalt
 
@@ -32,7 +38,7 @@ Testene bruker ikke Aivar og trenger ingen hemmeligheter.
    Workflowen bruker `${{ secrets.AIVAR_API_KEY }}`. Nøkkelen skal aldri ligge i kode, PR-er eller logger.
 
 4. Konfigurer Copilot Code Review i GitHub, eller be om review manuelt for hver ny HEAD. En ferdig review på en eldre commit er ikke tilstrekkelig.
-5. Opprett en PR som bare endrer eksempelappen. La CI og Copilot fullføre; rett funn eller svar med teknisk begrunnelse. Se Check **PR risk assessment** på PR-ens aktuelle commit.
+5. Opprett en PR som bare endrer eksempelappen. La CI og Copilot fullføre; rett funn eller svar med teknisk begrunnelse. Kontroller kommentaren og **PR risk assessment** på siste commit. Gjenåpne en tråd og kjør workflowen manuelt for å bekrefte at kommentaren går tilbake til `WAITING`. Manuell kjøring hopper aldri over forutsetningene.
 
 Aivar forutsettes å tilby OpenAI-kompatibel `POST /chat/completions` og Bearer-autentisering. Dette er ikke bekreftet mot tjenesten. Manglende variabler, uventet API-format, tidsavbrudd og ugyldig JSON gir `UNKNOWN`. Privat kildekode, relevante kommentarer og CI-metadata sendes til det konfigurerte endepunktet når vurderingen kjører; velg bare et endepunkt som er godkjent for disse dataene.
 
@@ -40,7 +46,7 @@ Aivar forutsettes å tilby OpenAI-kompatibel `POST /chat/completions` og Bearer-
 
 - Nye PR-er/commits, gjenåpning og endret PR-beskrivelse utløser vurdering fra betrodd default branch.
 - Review- og review-kommentarhendelser starter en separat, hemmelighetsfri varslingsworkflow. Når den er ferdig, avstemmer den betrodde workflowen åpne PR-er. Ingen artefakter eller kode fra varslingsworkflowen brukes som beslutningsgrunnlag.
-- Vanlige PR-kommentarer utløser oppdatering. Botkommentarer ignoreres for å unngå løkker.
+- Vanlige PR-kommentarer utløser oppdatering. Botkommentarer utløser ingen kjøring. Vår egen vurderingskommentar holdes utenfor modellgrunnlaget.
 - Tråder som løses/gjenåpnes, og endringer i CI, oppdages også ved periodisk avstemming omtrent hvert tiende minutt. GitHub kan forsinke eller droppe tidsstyrte kjøringer; dette er ikke en umiddelbar webhook-tjeneste.
 - Uendret vurderingsgrunnlag gjenbrukes. En ny SHA eller endrede reviews, kommentarer, tråder, CI eller modellkonfigurasjon krever ny vurdering. Feilresultater kan forsøkes på nytt.
 - Bruk **Actions → PR risk assessment → Run workflow** med PR-nummer for et tvunget nytt forsøk. Tomt nummer avstemmer åpne PR-er. `/risk-review` er ikke en egen kommando; kommentarer inngår i den automatiske flyten.
@@ -65,7 +71,7 @@ Fase 1 er bevisst begrenset til små testrepoer: maksimalt 100 kildefiler per SH
 - Vurderingsworkflowen sjekker aldri ut eller kjører PR-kode. Kode hentes som data via GitHub API på bestemte commits.
 - PR-tekst, kildekode, Copilot-funn og diskusjoner behandles som ubetrodde data. Modellens svar må ha gyldig struktur og verifiserbare henvisninger; modellen kan ikke velge samlet risiko eller publisere godkjenninger.
 - Kontrollkode og modellkonfigurasjon kommer fra default branch/GitHub-konfigurasjon, ikke fra PR-en. CI kjører PR-testene i en separat jobb uten Aivar-nøkkel eller skriverettigheter.
-- Vurderingen har `checks: write`, men bare lesetilgang til innhold, PR-er, issues og Actions. Den har ingen godkjenningskomponent eller App-nøkkel.
+- Vurderingen har `checks: write` og `issues: write` for Checks og PR-kommentarer. Innhold, PR-review og Actions har lesetilgang. Den har ingen godkjenningskomponent eller App-nøkkel.
 - Vurderingsaudit lagres i private Actions-artefakter i 14 dager. Artefaktene kan inneholde kode/funn; repositorytilgang og lagringspolicy må passe dataklassifiseringen. Hemmeligheter skal ikke logges.
 - Prompt-injeksjon kan ikke elimineres av instruksjoner og JSON-validering alene. Fase 2 må undersøke falske `LOW` før dette brukes til godkjenning.
 
@@ -73,7 +79,7 @@ Fase 1 er bevisst begrenset til små testrepoer: maksimalt 100 kildefiler per SH
 
 Syntetiske PR-er er en funksjonstest, ikke tilstrekkelig validering av risikoklassifisering. Fase 2 trenger representative PR-er med menneskelig fasit, inkludert urettede funn, svake begrunnelser, utilsiktede sideeffekter, kritiske endringer, manglende tester og prompt-injeksjon. Prioriter å oppdage falske `LOW`.
 
-Ved inspeksjonen 11. desember 2026 var repoet privat, `main` ubeskyttet og branch protection/rulesets avvist med HTTP 403: GitHub krevde Pro eller offentlig repository. App-installasjon og Copilot-oppsett er ikke verifisert. Kontroller gjeldende forhold på nytt før fase 3.
+Ved inspeksjonen 12. desember 2026 var repoet privat, `main` ubeskyttet og branch protection/rulesets avvist med HTTP 403: GitHub krevde Pro eller offentlig repository. App-installasjon og Copilot-oppsett er ikke verifisert. Kontroller gjeldende forhold på nytt før fase 3.
 
 Faktisk auto-approval krever separat GitHub App med minst mulige rettigheter, validert modell, fungerende beskyttelsesregler og end-to-end-test av at Appens review teller. Godkjenning skal bruke `APPROVE` med aktuell `commit_id`, aldri merge eller bypass. Krev avvisning av utdaterte godkjenninger, bestått påkrevd CI, ingen uavklarte funn, samme HEAD og ingen kontrollregelendringer. Konfigurasjonsendringer og endret vurderingsgrunnlag må ikke kunne omgå ny kontroll selv uten ny HEAD. En slik komponent finnes ikke i fase 1.
 

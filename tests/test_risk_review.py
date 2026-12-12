@@ -287,6 +287,8 @@ class SyntheticHttp:
         self.jobs = [{"id": 400, "name": "Tests", "run_id": 200, "run_attempt": 1,
                       "head_sha": HEAD, "status": "completed", "conclusion": "success",
                       "check_run_url": "https://api.github.com/repos/example/project/check-runs/9"}]
+        self.comments = []
+        self.threads = []
         self.reviews = context_fixture()["reviews"]
         self.tree_truncated = False
         self.blob_bytes = b"synthetic source\n"
@@ -302,7 +304,7 @@ class SyntheticHttp:
             return {"choices": [{"finish_reason": "stop", "message": {"content": self.model_content}}]}
         if url == "https://api.github.com/graphql":
             return {"data": {"repository": {"pullRequest": {"reviewThreads": {
-                "nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": copy.deepcopy(self.threads), "pageInfo": {"hasNextPage": False, "endCursor": None},
             }}}}}
         path = url.removeprefix("https://api.github.com/repos/example/project")
         if path == "/pulls/1":
@@ -329,7 +331,15 @@ class SyntheticHttp:
             return {"sha": BLOB, "encoding": "base64", "content": base64.b64encode(self.blob_bytes).decode()}
         if path.startswith("/pulls/1/reviews?"):
             return copy.deepcopy(self.reviews)
-        if path.startswith(("/pulls/1/comments?", "/issues/1/comments?")):
+        if path.startswith("/issues/1/comments?"):
+            return copy.deepcopy(self.comments)
+        if path == "/issues/1/comments" and method == "POST":
+            self.comments.append({"id": 77, "user": {"login": "github-actions[bot]", "type": "Bot"}, **payload})
+            return self.comments[-1]
+        if path == "/issues/comments/77" and method == "PATCH":
+            self.comments[-1].update(payload)
+            return self.comments[-1]
+        if path.startswith("/pulls/1/comments?"):
             return []
         if path == "/check-runs" and method == "POST":
             self.published.append(payload)
@@ -512,18 +522,74 @@ class PublicationSafetyTests(unittest.TestCase):
         self.assertEqual("neutral", http.published[0]["conclusion"])
         self.assertEqual(HEAD, http.published[0]["head_sha"])
         self.assertEqual("Risk: LOW", http.published[0]["output"]["title"])
+        self.assertIn("APPROVED", http.comments[0]["body"])
+        self.assertIn("Observasjonsmodus", http.comments[0]["body"])
         mutations = [(method, url) for method, url, _, _ in http.requests if method != "GET"]
         self.assertTrue(all(url in {"https://api.github.com/graphql", "https://model.invalid/v1/chat/completions",
+                                   "https://api.github.com/repos/example/project/issues/1/comments",
                                    "https://api.github.com/repos/example/project/check-runs"}
                             for _, url in mutations))
 
-    def test_missing_or_stale_copilot_never_calls_model_and_publishes_unknown(self):
-        for reviews in ([], [{**context_fixture()["reviews"][0], "commit_id": BASE}]):
-            http = SyntheticHttp()
-            http.reviews = reviews
-            engine.assess_pull_request(synthetic_github(http), engine.Model(http, ENV), 1)
-            self.assertEqual("Risk: UNKNOWN", http.published[0]["output"]["title"])
-            self.assertFalse(any("model.invalid" in request[1] for request in http.requests))
+    def test_waits_without_model_or_publication_until_reviews_and_ci_are_ready(self):
+        for blocker in ("missing", "old", "dismissed", "changes", "pending", "failed", "draft"):
+            with self.subTest(blocker=blocker):
+                http = SyntheticHttp()
+                if blocker == "missing":
+                    http.reviews.clear()
+                elif blocker == "old":
+                    http.reviews[0]["commit_id"] = BASE
+                elif blocker == "dismissed":
+                    http.reviews[0]["state"] = "DISMISSED"
+                elif blocker == "changes":
+                    http.reviews.extend({"state": state, "user": {"login": "alice"}}
+                                        for state in ("CHANGES_REQUESTED", "COMMENTED"))
+                elif blocker == "draft":
+                    http.pr["draft"] = True
+                else:
+                    http.checks[0]["conclusion"] = "failure" if blocker == "failed" else None
+
+                outcome = engine.assess_pull_request(synthetic_github(http), engine.Model(http, ENV), 1, force=True)
+                self.assertTrue(outcome.startswith("WAITING"))
+                self.assertFalse(http.comments or http.published)
+                self.assertFalse(any("model.invalid" in request[1] for request in http.requests))
+
+    def test_reopened_old_thread_invalidates_only_bot_comment_until_all_threads_are_resolved(self):
+        http = SyntheticHttp()
+        github = synthetic_github(http)
+        model = engine.Model(http, ENV)
+        http.comments.append({"id": 8, "body": "<!-- approval-gate:v1 -->", "user": {"login": "alice"}})
+        http.threads = [
+            {"id": str(index), "isResolved": resolved, "isOutdated": True,
+             "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}
+            for index, resolved in enumerate((True, False))
+        ]
+        engine.assess_pull_request(github, model, 1)
+        self.assertEqual(1, len(http.comments))
+        self.assertFalse(any("model.invalid" in request[1] for request in http.requests))
+
+        http.threads[1]["isResolved"] = True
+        engine.assess_pull_request(github, model, 1)
+        self.assertIn("APPROVED", http.comments[1]["body"])
+        self.assertEqual(http.comments[:1], github.capture(1)[0]["issue_comments"])
+
+        http.threads[1]["isResolved"] = False
+        engine.assess_pull_request(github, model, 1)
+        self.assertIn("WAITING", http.comments[1]["body"])
+        self.assertNotIn("APPROVED", http.comments[1]["body"])
+        self.assertEqual(2, len(http.comments))
+        self.assertEqual(1, sum("model.invalid" in request[1] for request in http.requests))
+
+    def test_concern_requires_manual_review_and_cannot_inject_comment_markup(self):
+        http = SyntheticHttp()
+        answer = answer_fixture()
+        answer["questions"]["q2"].update(status="CONCERN", reason="Sideeffekt | @team\n<img>")
+        http.model_content = json.dumps(answer)
+        engine.assess_pull_request(synthetic_github(http), engine.Model(http, ENV), 1)
+        body = http.comments[0]["body"]
+        self.assertIn("MANUAL_REVIEW", body)
+        self.assertIn("Sideeffekt", body)
+        self.assertNotIn("@team", body)
+        self.assertNotIn("<img>", body)
 
     def test_invalid_or_failed_model_returns_unknown_not_a_green_check(self):
         for content, error in (("{}", None), ("not-json", None),
@@ -612,6 +678,7 @@ class PublicationSafetyTests(unittest.TestCase):
         github.publish_check = Mock(side_effect=policy.AssessmentError("HTTP request or JSON response failed."))
         self.assertEqual("publication_failed", engine.assess_pull_request(github, engine.Model(http, ENV), 1))
         self.assertEqual("UNKNOWN", engine.write_artifacts.call_args.args[1]["risk"])
+        self.assertFalse(http.comments)
 
     def test_malformed_pr_number_never_scans_or_contacts_network(self):
         for number in ("0", "-1", "abc", "1/merge", "1.2", " 1", "9" * 5000):

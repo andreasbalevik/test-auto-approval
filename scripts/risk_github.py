@@ -10,12 +10,12 @@ import urllib.request
 try:
     from .risk_policy import (
         AssessmentError, EXPECTED_CI_NAME, EXPECTED_CI_WORKFLOW, EXPECTED_TEST_JOB,
-        NOTIFICATION_CHECKS, SHA_PATTERN,
+        NOTIFICATION_CHECKS, SHA_PATTERN, Waiting, ci_status, require_reviews,
     )
 except ImportError:
     from risk_policy import (
         AssessmentError, EXPECTED_CI_NAME, EXPECTED_CI_WORKFLOW, EXPECTED_TEST_JOB,
-        NOTIFICATION_CHECKS, SHA_PATTERN,
+        NOTIFICATION_CHECKS, SHA_PATTERN, Waiting, ci_status, require_reviews,
     )
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -80,6 +80,17 @@ class JsonHttp:
             raise
         except (urllib.error.URLError, ValueError, OSError):
             raise AssessmentError("HTTP request or JSON response failed.") from None
+
+
+GATE_MARKER = "<!-- approval-gate:v1 -->"
+
+
+def is_gate_comment(comment):
+    author = comment.get("user") or {}
+    return (
+        author.get("login") == "github-actions[bot]" and author.get("type") == "Bot"
+        and comment.get("body", "").startswith(GATE_MARKER)
+    )
 
 
 class GitHub:
@@ -336,7 +347,17 @@ class GitHub:
 
         return ci
 
-    def capture(self, number):
+    def update_gate_comment(self, number, text, create):
+        path = f"/issues/{number}/comments"
+        body = GATE_MARKER + "\n" + text
+        existing = next((item for item in self.pages(path) if is_gate_comment(item)), None)
+        if existing is None:
+            if create:
+                self.rest(path, "POST", {"body": body})
+        elif existing["body"] != body:
+            self.rest(f"/issues/comments/{int(existing['id'])}", "PATCH", {"body": body})
+
+    def capture(self, number, *, require_ready=False):
         self.context_bytes = 0
         try:
             pr = self.pull_request(number)
@@ -346,6 +367,26 @@ class GitHub:
                 raise AssessmentError("GitHub did not return full commit SHAs.")
             if pr.get("state") != "open" or pr.get("draft"):
                 raise AssessmentError("PR is closed or draft.")
+            reviews = self.pages(f"/pulls/{number}/reviews")
+            threads = self.threads(number)
+            if require_ready:
+                require_reviews({"pr": {"head_sha": head}, "reviews": reviews, "threads": threads})
+
+            own_checks = self.checks(head)
+            ci = self.ci(head, own_checks)
+            merge = pr.get("merge_commit_sha")
+            if merge and merge != head:
+                if not SHA_PATTERN.fullmatch(merge):
+                    raise AssessmentError("Invalid merge commit SHA.")
+                ci.extend(self.ci(merge, self.checks(merge)))
+            if require_ready:
+                status, reason = ci_status({
+                    "ci": ci, "repository": self.repository,
+                    "pr": {"head_sha": head, "merge_sha": merge},
+                })
+                if status != "PASS":
+                    raise Waiting(reason)
+
             files = self.pages("/pulls/" + str(number) + "/files")
             for file in files:
                 if file.get("changes", 0) and not isinstance(file.get("patch"), str):
@@ -355,13 +396,6 @@ class GitHub:
                 deletions = sum(line.startswith("-") for line in patch_lines)
                 if additions != file.get("additions", 0) or deletions != file.get("deletions", 0):
                     raise AssessmentError("A changed file patch is truncated or incomplete.")
-            own_checks = self.checks(head)
-            ci = self.ci(head, own_checks)
-            merge = pr.get("merge_commit_sha")
-            if merge and merge != head:
-                if not SHA_PATTERN.fullmatch(merge):
-                    raise AssessmentError("Invalid merge commit SHA.")
-                ci.extend(self.ci(merge, self.checks(merge)))
             context = {
                 "repository": self.repository,
                 "pr": {
@@ -370,10 +404,13 @@ class GitHub:
                     "changed_files": files,
                 },
                 "sources": {base: self.sources(base), head: self.sources(head)},
-                "reviews": self.pages("/pulls/" + str(number) + "/reviews"),
+                "reviews": reviews,
                 "review_comments": self.pages("/pulls/" + str(number) + "/comments"),
-                "issue_comments": self.pages("/issues/" + str(number) + "/comments"),
-                "threads": self.threads(number), "ci": ci,
+                "issue_comments": [
+                    item for item in self.pages(f"/issues/{number}/comments")
+                    if not is_gate_comment(item)
+                ],
+                "threads": threads, "ci": ci,
             }
             if len(json.dumps(context).encode("utf-8")) > MAX_CONTEXT_BYTES:
                 raise AssessmentError("Complete context exceeds the size limit.")
@@ -405,7 +442,7 @@ class GitHub:
 
 
 COMMENT_FIELDS = """
-    id databaseId body path position originalPosition line originalLine startLine
+    id databaseId body isCopilotCodeReview path position originalPosition line originalLine startLine
     originalStartLine diffHunk createdAt updatedAt
     author { login __typename }
     pullRequestReview { databaseId state submittedAt commit { oid } }
