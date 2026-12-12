@@ -543,6 +543,14 @@ class PublicationSafetyTests(unittest.TestCase):
         engine.publish_comments(github, pending)
         self.assertIn("WAITING", http.comments[0]["body"])
         http.pr["head"]["sha"] = HEAD
+        http.pr["base"]["sha"] = OTHER
+        engine.publish_comments(github, pending)
+        self.assertNotIn("APPROVED", http.comments[0]["body"])
+        http.pr["base"]["sha"] = BASE
+        http.reviews.append({"state": "CHANGES_REQUESTED", "user": {"login": "alice"}})
+        engine.publish_comments(github, pending)
+        self.assertNotIn("APPROVED", http.comments[0]["body"])
+        http.reviews.pop()
         http.threads = [{"id": "t", "isResolved": False, "comments": {
             "nodes": [], "pageInfo": {"hasNextPage": False},
         }}]

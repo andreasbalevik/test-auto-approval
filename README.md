@@ -45,7 +45,7 @@ Aivar forutsettes å tilby OpenAI-kompatibel `POST /chat/completions` og Bearer-
 ## Hendelser og resultat
 
 - Nye PR-er/commits, gjenåpning og endret PR-beskrivelse utløser vurdering fra betrodd default branch.
-- Review- og review-kommentarhendelser starter en separat, hemmelighetsfri varslingsworkflow. Når den er ferdig, avstemmer den betrodde workflowen åpne PR-er. Ingen artefakter eller kode fra varslingsworkflowen brukes som beslutningsgrunnlag.
+- Review- og review-kommentarhendelser starter en separat, hemmelighetsfri varslingsworkflow. Når den er ferdig, avstemmer den betrodde workflowen åpne PR-er. Ingen artefakter eller kode fra varslingsworkflowen brukes som beslutningsgrunnlag. GitHub kan kreve godkjenning når Copilot utløser workflowen (`action_required`). Da kan neste planlagte kjøring eller en manuell kjøring hente reviewet.
 - Vanlige PR-kommentarer utløser oppdatering. Botkommentarer utløser ingen kjøring. Vår egen vurderingskommentar holdes utenfor modellgrunnlaget.
 - Tråder som løses/gjenåpnes, og endringer i CI, oppdages også ved periodisk avstemming omtrent hvert tiende minutt. GitHub kan forsinke eller droppe tidsstyrte kjøringer; dette er ikke en umiddelbar webhook-tjeneste.
 - Uendret vurderingsgrunnlag gjenbrukes. En ny SHA eller endrede reviews, kommentarer, tråder, CI eller modellkonfigurasjon krever ny vurdering. Feilresultater kan forsøkes på nytt.
@@ -71,7 +71,7 @@ Fase 1 er bevisst begrenset til små testrepoer: maksimalt 100 kildefiler per SH
 - Vurderingsworkflowen sjekker aldri ut eller kjører PR-kode. Kode hentes som data via GitHub API på bestemte commits.
 - PR-tekst, kildekode, Copilot-funn og diskusjoner behandles som ubetrodde data. Modellens svar må ha gyldig struktur og verifiserbare henvisninger; modellen kan ikke velge samlet risiko eller publisere godkjenninger.
 - Kontrollkode og modellkonfigurasjon kommer fra default branch/GitHub-konfigurasjon, ikke fra PR-en. CI kjører PR-testene i en separat jobb uten Aivar-nøkkel eller skriverettigheter.
-- Vurderingen har `checks: write` og `issues: write` for Checks og PR-kommentarer. Innhold, PR-review og Actions har lesetilgang. Den har ingen godkjenningskomponent eller App-nøkkel.
+- Vurderingsjobben leser blant annet commit-statuser (`statuses: read`) og skriver Checks. En egen jobb uten Aivar-hemmeligheter publiserer PR-kommentarer med `pull-requests: write`. Den leser resultatene fra samme kjøring og kontrollerer commit, målgren, tråder og review på nytt før publisering. Behold «Allow GitHub Actions to create and approve pull requests» deaktivert. Workflowen har ingen godkjenningskomponent eller App-nøkkel.
 - Vurderingsaudit lagres i private Actions-artefakter i 14 dager. Artefaktene kan inneholde kode/funn; repositorytilgang og lagringspolicy må passe dataklassifiseringen. Hemmeligheter skal ikke logges.
 - Prompt-injeksjon kan ikke elimineres av instruksjoner og JSON-validering alene. Fase 2 må undersøke falske `LOW` før dette brukes til godkjenning.
 

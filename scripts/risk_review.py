@@ -13,14 +13,14 @@ try:
     from .risk_github import GitHub, JsonHttp, validate_https_url
     from .risk_policy import (
         AssessmentError, Waiting, CHECK_NAME, DISCLAIMER, ENGINE_VERSION, SHA_PATTERN,
-        copilot_findings, current_copilot_reviews, fingerprint, parse_assessment,
+        copilot_findings, current_copilot_reviews, fingerprint, parse_assessment, require_reviews,
         unknown_assessment,
     )
 except ImportError:
     from risk_github import GitHub, JsonHttp, validate_https_url
     from risk_policy import (
         AssessmentError, Waiting, CHECK_NAME, DISCLAIMER, ENGINE_VERSION, SHA_PATTERN,
-        copilot_findings, current_copilot_reviews, fingerprint, parse_assessment,
+        copilot_findings, current_copilot_reviews, fingerprint, parse_assessment, require_reviews,
         unknown_assessment,
     )
 
@@ -252,7 +252,10 @@ def assess_pull_request(github, model, number, force=False, directory="risk-resu
         if pending is None:
             github.update_gate_comment(number, body, create=create)
         else:
-            pending.append({"number": number, "head": head, "body": body, "create": create})
+            pending.append({
+                "number": number, "head": head, "base": initial["base"]["sha"],
+                "body": body, "create": create,
+            })
 
     previous = None
     context = None
@@ -339,9 +342,17 @@ def publish_comments(github, pending):
             continue
 
         head = latest["head"]["sha"]
-        if head != item["head"] or latest.get("draft") or (
-            item["create"] and any(t.get("isResolved") is not True for t in github.threads(number))
-        ):
+        stale = head != item["head"] or latest["base"]["sha"] != item["base"] or latest.get("draft")
+        if not stale and item["create"]:
+            try:
+                require_reviews({
+                    "pr": {"head_sha": head}, "reviews": github.pages(f"/pulls/{number}/reviews"),
+                    "threads": github.threads(number),
+                })
+            except Waiting:
+                stale = True
+
+        if stale:
             text = gate_comment(head, "WAITING", reason="Venter på en ny vurdering.")
             github.update_gate_comment(number, text, create=False)
         else:
@@ -361,8 +372,8 @@ def main(environment=None):
             environment.get("GITHUB_API_URL", "https://api.github.com"),
             environment.get("GITHUB_GRAPHQL_URL", "https://api.github.com/graphql"),
         )
-        if "GATE_COMMENTS" in environment:
-            publish_comments(github, json.loads(environment["GATE_COMMENTS"]))
+        if environment.get("GATE_PUBLISH") == "true":
+            publish_comments(github, json.loads(Path("risk-results/comments.json").read_text(encoding="utf-8")))
             return 0
 
         requested = environment.get("PR_NUMBER", "")
@@ -373,17 +384,16 @@ def main(environment=None):
             raise AssessmentError("PR_NUMBER must be a positive GitHub PR number.")
         numbers = [int(requested)] if requested else github.open_pull_requests()
         force = environment.get("RISK_FORCE", "").lower() == "true"
-        output = environment.get("GITHUB_OUTPUT")
-        pending = [] if output else None
+        pending = []
         failed = False
         for number in numbers:
             outcome = assess_pull_request(github, model, number, force, pending=pending)
             failed = failed or outcome == "publication_failed"
             # No model response, PR body, code, endpoint or exception text reaches stdout.
             print("PR " + str(number) + ": " + outcome)
-        if output:
-            with open(output, "a", encoding="utf-8") as stream:
-                print("comments=" + json.dumps(pending, ensure_ascii=False), file=stream)
+        directory = Path("risk-results")
+        directory.mkdir(exist_ok=True)
+        (directory / "comments.json").write_text(json.dumps(pending), encoding="utf-8")
 
         return 1 if failed else 0
     except AssessmentError:
