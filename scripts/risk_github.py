@@ -78,8 +78,25 @@ class JsonHttp:
                 return json.loads(body)
         except AssessmentError:
             raise
-        except (urllib.error.URLError, ValueError, OSError):
-            raise AssessmentError("HTTP request or JSON response failed.") from None
+        except urllib.error.HTTPError as error:
+            failure = f"HTTP {error.code}"
+            error.close()
+        except ValueError:
+            failure = "Invalid JSON response"
+        except (urllib.error.URLError, OSError):
+            failure = "Network error"
+
+        # Never include the model endpoint, query, headers, response body or exception message.
+        target = urllib.parse.urlsplit(url)
+        endpoint = "Aivar /chat/completions"
+        if target.hostname == "api.github.com" and target.path == "/graphql":
+            endpoint = "GitHub /graphql"
+        elif target.hostname == "api.github.com" and target.path.startswith("/repos/") and not target.path.endswith("/chat/completions"):
+            endpoint = "GitHub " + target.path
+
+        message = f"{method} {endpoint} failed ({failure})"
+        print(message)
+        raise AssessmentError(message) from None
 
 
 GATE_MARKER = "<!-- approval-gate:v1 -->"

@@ -723,8 +723,13 @@ class ModelTransportTests(unittest.TestCase):
         http = api.JsonHttp()
         http.opener = MagicMock()
         http.opener.open.side_effect = urllib.error.URLError("synthetic-model-key")
-        with self.assertRaisesRegex(policy.AssessmentError, "^HTTP request or JSON response failed.$"):
+        with self.assertRaisesRegex(policy.AssessmentError, r"^POST Aivar /chat/completions failed \(Network error\)$"):
             http.request("POST", "https://model.invalid", "synthetic-model-key", {})
+        url = "https://api.github.com/repos/org/repo/issues/1/comments?secret=hidden"
+        http.opener.open.side_effect = urllib.error.HTTPError(url, 403, "private", {}, None)
+        with self.assertRaisesRegex(policy.AssessmentError,
+                                    r"^POST GitHub /repos/org/repo/issues/1/comments failed \(HTTP 403\)$"):
+            http.request("POST", url, "secret", {})
         http.opener.open.side_effect = None
         response = http.opener.open.return_value.__enter__.return_value
         response.read.return_value = b"x" * (api.MAX_RESPONSE_BYTES + 1)
