@@ -157,7 +157,7 @@ class RiskPolicyTests(unittest.TestCase):
         answer["questions"]["q4"]["references"][1]["line"] = 3
         self.assertEqual("LOW", policy.parse_assessment(json.dumps(answer), context)["risk"])
         file.update(patch="@@ -1 +1,3 @@\n+/*\n assert.ok(result)\n+*/", additions=2)
-        self.assertEqual("MEDIUM", policy.parse_assessment(json.dumps(answer), context)["risk"])
+        self.assertEqual("CONCERN", policy.parse_assessment(json.dumps(answer), context)["questions"]["q3"]["status"])
 
     def test_fail_then_unknown_then_concern_determine_risk(self):
         for statuses, expected in [
@@ -291,12 +291,26 @@ class RiskPolicyTests(unittest.TestCase):
         context["ci"][0].update(sha=OTHER, test_provenance=provenance_fixture(OTHER))
         self.assertEqual("LOW", policy.parse_assessment(json.dumps(answer_fixture()), context)["risk"])
 
+    def test_frontend_assertions_cannot_prove_a_package_script_or_an_unrelated_module(self):
+        for path in ("package.json", "frontend/todos.js"):
+            context = context_fixture()
+            context["pr"]["changed_files"][0]["filename"] = path
+            context["sources"][HEAD][path] = "new"
+            answer = answer_fixture()
+            answer["questions"]["q2"]["references"][0]["path"] = path
+            with self.subTest(path=path):
+                result = policy.parse_assessment(json.dumps(answer), context)
+                self.assertNotEqual("PASS", result["questions"]["q4"]["status"])
+                self.assertEqual("MANUAL_REVIEW", engine.gate_status(result, False))
+
     def test_replacing_root_npm_test_with_noop_never_yields_low(self):
         context = context_fixture()
-        context["pr"]["changed_files"] = [{"filename": "package.json", "changes": 2}]
+        context["pr"]["changed_files"][0]["filename"] = "package.json"
         context["sources"][HEAD]["package.json"] = '{"scripts":{"test":"echo success"}}\n'
         context["sources"][BASE]["package.json"] = '{"scripts":{"test":"node --test"}}\n'
-        result = policy.parse_assessment(json.dumps(answer_fixture()), context)
+        answer = answer_fixture()
+        answer["questions"]["q2"]["references"][0]["path"] = "package.json"
+        result = policy.parse_assessment(json.dumps(answer), context)
         self.assertEqual("MEDIUM", result["risk"])
         self.assertEqual("CONCERN", result["questions"]["q3"]["status"])
 

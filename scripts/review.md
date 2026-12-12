@@ -47,7 +47,11 @@ Check that CI actually runs the relevant test, including important rejection
 paths and side effects. For a new test, explain what faulty implementation
 it distinguishes. Look for weakened assertions, skipped tests and mocks that
 make the result inevitable. Cite the verified Tests check and the relevant
-HEAD test assertion. Missing meaningful coverage means UNKNOWN.
+HEAD test assertion. Trace how the test reaches the changed code. Would this
+exact assertion still pass if the changed behavior were broken? If so, it is
+irrelevant. A command run directly in CI does not exercise a new wrapper for
+that command. Use CONCERN for changes outside the pilot that need separate
+verification. Missing meaningful coverage within the pilot means UNKNOWN.
 
 ## Q5 — What is the strongest remaining reason to withhold approval?
 

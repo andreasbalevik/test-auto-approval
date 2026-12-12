@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 
-ENGINE_VERSION = "phase1-4"
+ENGINE_VERSION = "phase1-5"
 EXPECTED_CI_WORKFLOW = ".github/workflows/ci.yml"
 EXPECTED_CI_NAME = "CI"
 EXPECTED_TEST_JOB = "Tests"
@@ -91,6 +91,13 @@ def review_findings(context):
     return findings
 
 
+# This repository has no browser tests for HTML or CSS.
+MODULE_TESTS = {
+    "frontend/app.js": "frontend/app.test.js",
+    "frontend/todos.js": "frontend/todos.test.js",
+}
+
+
 def is_frontend_test(path):
     return bool(re.fullmatch(r"frontend/[a-zA-Z0-9_-]+\.test\.js", path))
 
@@ -113,7 +120,7 @@ def requires_manual_review(file):
             and block.startswith("it(") and block.endswith("});")
             and "/*" not in block and "*/" not in block
         )
-    return path not in {"frontend/app.js", "frontend/todos.js", "frontend/index.html", "frontend/styles.css"}
+    return path not in MODULE_TESTS
 
 
 def added_lines(file):
@@ -362,8 +369,7 @@ def enforce_policy(result, context):
         questions["q4"]["status"] = status
         questions["q4"]["reason"] = reason
 
-    if risk_from_questions(questions) == "LOW":
-        verify_pass_evidence(questions, context)
+    verify_pass_evidence(questions, context)
 
     result["risk"] = risk_from_questions(questions)
     return result
@@ -380,7 +386,8 @@ def verify_pass_evidence(questions, context):
                 if ref.get("commit_sha") == head}
 
     def missing(key, reason):
-        questions[key].update(status="UNKNOWN", reason=reason)
+        if questions[key]["status"] == "PASS":
+            questions[key].update(status="UNKNOWN", reason=reason)
 
     current_ids = {str(review["id"]) for review in current_copilot_reviews(context)}
     if not current_ids.intersection(citations("q1", "review")):
@@ -398,19 +405,34 @@ def verify_pass_evidence(questions, context):
         if not head_lines(key):
             missing(key, "Mangler kodehenvisning til siste commit.")
 
+    if questions["q4"]["status"] != "PASS":
+        return
+
     tests = {str(item["id"]) for item in context["ci"] if is_expected_test_ci(item, context)}
     if not tests.intersection(citations("q4", "check")):
         missing("q4", "Mangler henvisning til den verifiserte Tests-jobben.")
         return
 
     assertions = test_assertions(context)
-    evidence = {(path, line) for path, line in head_lines("q4") if line in assertions.get(path, [])}
-    if not evidence:
-        missing("q4", "Mangler henvisning til hva testen faktisk sjekker på siste commit.")
+    cited = head_lines("q4")
     for file in files:
         path = file["filename"]
-        if is_frontend_test(path) and evidence.isdisjoint((path, line) for line in added_lines(file)):
-            missing("q4", "Mangler henvisning til hva den nye testen sjekker i " + path)
+        if is_frontend_test(path):
+            test = path
+            lines = set(assertions.get(test, [])).intersection(added_lines(file))
+        elif path in MODULE_TESTS:
+            test = MODULE_TESTS[path]
+            lines = assertions.get(test, [])
+        else:
+            questions["q4"].update(
+                status="CONCERN",
+                reason=f"Grønn CI dokumenterer ikke at endringen i {path} er testet. Kontroller den separat.",
+            )
+            return
+
+        if cited.isdisjoint((test, line) for line in lines):
+            missing("q4", "Mangler henvisning til en relevant kontroll i " + test)
+            return
 
 
 def fingerprint(context, model_identity):

@@ -22,7 +22,7 @@ Alle reviewtråder teller, også eldre tråder og tråder fra mennesker. Copilot
 | 4. Hvilken feil ville testen fanget? | Knytt et konkret eksempel til det testen sjekker på siste commit og den verifiserte `Tests`-jobben. |
 | 5. Hva er den sterkeste innvendingen? | Beskriv en konkret måte endringen kan feile på. Vis hva som utelukker den, eller hva som fortsatt må undersøkes. |
 
-**Pilotens omfang.** Python tillater bare `APPROVED` for `frontend/app.js`, `frontend/todos.js`, `frontend/index.html`, `frontend/styles.css` og avgrensede tillegg i `frontend/*.test.js`. Tillegget i hver testfil må være sammenhengende, begynne med `it(`, slutte med `});` og inneholde en ny testkontroll som svaret viser til. Fjerning av testlinjer, blokkkommentarer i tillegget, sletting, omdøping og ukjente filer krever menneskelig vurdering.
+**Pilotens omfang.** Python tillater bare `APPROVED` for `frontend/app.js`, `frontend/todos.js` og avgrensede tillegg i `frontend/*.test.js`. For hver endret modul kreves det en henvisning til en kontroll i den tilhørende `.test.js`-filen. Eksempelappen har i dag bare tester for `todos.js`. Tillegget i hver testfil må være sammenhengende, begynne med `it(`, slutte med `});` og inneholde en ny testkontroll som svaret viser til. Fjerning av testlinjer, blokkkommentarer i tillegget, sletting, omdøping og ukjente filer krever menneskelig vurdering.
 
 Python sjekker filnavn, linjenumre, endringer i diffen og at en testhenvisning peker på et kall til `assert`. Disse kontrollene kan ikke bevise at testen avdekker den aktuelle feilen eller at modellen forstår alle konsekvensene. Derfor er dette fortsatt observasjonsmodus.
 
