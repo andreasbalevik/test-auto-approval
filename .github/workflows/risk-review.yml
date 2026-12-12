@@ -30,6 +30,9 @@ concurrency:
 
 jobs:
   assess:
+    environment:
+      name: AIVAR_BASE_URL
+      deployment: false
     if: >-
       github.event_name != 'issue_comment' ||
       (github.event.issue.pull_request && github.event.sender.type != 'Bot')
@@ -45,7 +48,11 @@ jobs:
         with:
           python-version: '3.12'
       - name: Assess current PR context
-        run: python3 scripts/risk_review.py
+        run: |
+          : "${AIVAR_API_KEY:?Missing AIVAR_API_KEY}"
+          : "${AIVAR_BASE_URL:?Missing AIVAR_BASE_URL}"
+          : "${AIVAR_MODEL:?Missing AIVAR_MODEL}"
+          python3 scripts/risk_review.py
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -53,8 +60,8 @@ jobs:
           GITHUB_GRAPHQL_URL: ${{ github.graphql_url }}
           PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number || '' }}
           RISK_FORCE: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
-          AIVAR_BASE_URL: ${{ vars.AIVAR_BASE_URL }}
-          AIVAR_MODEL: ${{ vars.AIVAR_MODEL }}
+          AIVAR_BASE_URL: ${{ secrets.AIVAR_BASE_URL }}
+          AIVAR_MODEL: ${{ secrets.AIVAR_MODEL }}
           AIVAR_API_KEY: ${{ secrets.AIVAR_API_KEY }}
       - name: Retain assessment audit
         if: always()

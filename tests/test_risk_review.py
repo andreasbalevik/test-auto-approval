@@ -712,7 +712,10 @@ class ModelTransportTests(unittest.TestCase):
         self.assertEqual(ENV["AIVAR_MODEL"], body["model"])
         self.assertIn("UNTRUSTED", body["messages"][0]["content"])
         self.assertEqual("LOW", result["risk"])
-        self.assertNotIn(ENV["AIVAR_API_KEY"], json.dumps(model.identity))
+        for key in ("AIVAR_API_KEY", "AIVAR_BASE_URL", "AIVAR_MODEL"):
+            self.assertNotIn(ENV[key], json.dumps(model.identity))
+        other = engine.Model(http, {**ENV, "AIVAR_MODEL": "different"})
+        self.assertNotEqual(model.identity, other.identity)
 
     def test_redirects_network_errors_response_limits_and_request_budget_fail_closed(self):
         with self.assertRaises(policy.AssessmentError):

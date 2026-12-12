@@ -27,20 +27,20 @@ Testene bruker ikke Aivar og trenger ingen hemmeligheter.
 
 1. Legg disse filene inn på **default branch (`main`)** før du tester nye PR-er. Kontrollkode hentes alltid derfra; workflow-endringer i test-PR-en aktiverer ikke nytt kontrolloppsett.
 2. Aktiver GitHub Actions og sørg for at repository-/organisasjonspolicy tillater workflowens begrensede rettigheter og de SHA-låste Actions-versjonene.
-3. Under **Settings → Secrets and variables → Actions**, legg inn:
+3. Under **Settings → Environments → AIVAR_BASE_URL → Environment secrets**, legg inn:
 
    | Type | Navn | Verdi |
    |---|---|---|
    | Secret | `AIVAR_API_KEY` | Nøkkelen din |
-   | Variable | `AIVAR_BASE_URL` | HTTPS API-baseadresse, inkludert eventuell `/v1`, uten `/chat/completions` |
-   | Variable | `AIVAR_MODEL` | Eksakt DeepSeek-modell-ID fra Aivar |
+   | Secret | `AIVAR_BASE_URL` | HTTPS API-baseadresse, inkludert eventuell `/v1`, uten `/chat/completions` |
+   | Secret | `AIVAR_MODEL` | Eksakt DeepSeek-modell-ID fra Aivar |
 
-   Workflowen bruker `${{ secrets.AIVAR_API_KEY }}`. Nøkkelen skal aldri ligge i kode, PR-er eller logger.
+   Miljøet og variabelen for API-adressen har samme navn. Workflowen kontrollerer at alle tre verdiene er satt. Rapporter bruker en hash av adressen og modellnavnet.
 
 4. Konfigurer Copilot Code Review i GitHub, eller be om review manuelt for hver ny HEAD. En ferdig review på en eldre commit er ikke tilstrekkelig.
 5. Opprett en PR som bare endrer eksempelappen. La CI og Copilot fullføre; rett funn eller svar med teknisk begrunnelse. Kontroller kommentaren og **PR risk assessment** på siste commit. Gjenåpne en tråd og kjør workflowen manuelt for å bekrefte at kommentaren går tilbake til `WAITING`. Manuell kjøring hopper aldri over forutsetningene.
 
-Aivar forutsettes å tilby OpenAI-kompatibel `POST /chat/completions` og Bearer-autentisering. Dette er ikke bekreftet mot tjenesten. Manglende variabler, uventet API-format, tidsavbrudd og ugyldig JSON gir `UNKNOWN`. Privat kildekode, relevante kommentarer og CI-metadata sendes til det konfigurerte endepunktet når vurderingen kjører; velg bare et endepunkt som er godkjent for disse dataene.
+Aivar forutsettes å tilby OpenAI-kompatibel `POST /chat/completions` og Bearer-autentisering. Dette er ikke bekreftet mot tjenesten. Manglende secrets stopper jobben. Uventet API-format, tidsavbrudd og ugyldig JSON gir `UNKNOWN`. Privat kildekode, relevante kommentarer og CI-metadata sendes til det konfigurerte endepunktet når vurderingen kjører; velg bare et endepunkt som er godkjent for disse dataene.
 
 ## Hendelser og resultat
 

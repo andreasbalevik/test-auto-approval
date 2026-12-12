@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Assess PR risk from the trusted branch. Phase one never approves or merges."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -90,7 +91,8 @@ class Model:
 
     @property
     def identity(self):
-        return {"base_url": self.base_url, "model": self.name}
+        configuration = json.dumps([self.base_url, self.name]).encode("utf-8")
+        return {"sha256": hashlib.sha256(configuration).hexdigest()}
 
     def assess(self, context):
         if self.configuration_error:
