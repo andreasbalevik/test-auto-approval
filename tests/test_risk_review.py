@@ -603,7 +603,13 @@ class PublicationSafetyTests(unittest.TestCase):
         self.assertEqual(HEAD, http.published[0]["head_sha"])
         self.assertEqual("Risk: LOW", http.published[0]["output"]["title"])
         self.assertIn("APPROVED", http.comments[0]["body"])
-        self.assertIn("Observasjonsmodus", http.comments[0]["body"])
+        visible, details = http.comments[0]["body"].split("<details>")
+        self.assertIn("Observasjonsmodus", visible)
+        self.assertNotIn("PASS", visible)
+        self.assertNotIn(HEAD, visible)
+        self.assertEqual(5, details.count("| PASS |"))
+        self.assertIn(HEAD, details)
+        self.assertTrue(details.endswith("</details>"))
         mutations = [(method, url) for method, url, _, _ in http.requests if method != "GET"]
         self.assertTrue(all(url in {"https://api.github.com/graphql", "https://model.invalid/v1/chat/completions",
                                    "https://api.github.com/repos/example/project/issues/1/comments",
@@ -714,7 +720,11 @@ class PublicationSafetyTests(unittest.TestCase):
         engine.assess_pull_request(synthetic_github(http), engine.Model(http, ENV), 1)
         body = http.comments[0]["body"]
         self.assertIn("MANUAL_REVIEW", body)
-        self.assertIn("Sideeffekt", body)
+        visible, details = body.split("<details>")
+        self.assertIn("Sideeffekt", visible)
+        self.assertNotIn("Synthetic evidence", visible)
+        self.assertIn("Synthetic evidence", details)
+        self.assertNotIn("PASS", visible)
         self.assertNotIn("@team", body)
         self.assertNotIn("<img>", body)
 

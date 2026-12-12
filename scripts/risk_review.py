@@ -127,38 +127,46 @@ def comment_cell(value):
 
 
 def gate_comment(head, status, assessment=None, reason=None):
-    lines = [
-        f"### Approval Gate · {status}",
-        f"Observasjonsmodus · Commit `{head}` · Ingen godkjenning er gitt i GitHub.",
-        "",
-    ]
+    lines = [f"### Approval Gate · {status} · Observasjonsmodus", ""]
     if reason:
-        return "\n".join(lines + [reason])
+        return "\n".join(lines + [comment_cell(reason)])
 
-    lines.append("PR-en ville blitt godkjent automatisk." if status == "APPROVED"
-                 else "PR-en krever menneskelig vurdering.")
     questions = assessment["questions"]
-    if assessment["risk"] == "UNKNOWN" and len({q["reason"] for q in questions.values()}) == 1:
-        lines.extend(["", "Vurderingen kunne ikke fullføres.", comment_cell(questions["q1"]["reason"])])
-        return "\n".join(lines)
-
-    lines.extend(["", "| Vurdering | Resultat | Begrunnelse |", "|---|---|---|"])
     labels = ("Review-funn", "Formål og konsekvenser", "Risiko", "Tester", "Gjenværende tvil")
-    for index, label in enumerate(labels, 1):
-        item = assessment["questions"][f"q{index}"]
+    rows = [(label, questions[f"q{index}"]) for index, label in enumerate(labels, 1)]
+    if status == "APPROVED":
+        lines.append("PR-en ville blitt godkjent automatisk.")
+    elif assessment["risk"] == "UNKNOWN" and len({q["reason"] for q in questions.values()}) == 1:
+        lines.append("Vurderingen kunne ikke fullføres. Se detaljer.")
+    else:
+        seen = set()
+        for label, item in rows:
+            if item["status"] == "PASS":
+                continue
+            text = " ".join(item["reason"].split())
+            brief = re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
+            if len(brief) > 120:
+                brief = brief[:117].rsplit(" ", 1)[0] + "…"
+            if brief not in seen:
+                lines.append(f"- **{label}** · {comment_cell(brief)}")
+                seen.add(brief)
+
+    lines.extend([
+        "", "<details>", "<summary>Vis detaljer</summary>", "",
+        f"Risiko **{assessment['risk']}** · Commit `{head}` · Ingen godkjenning er gitt i GitHub.",
+        "", "| Vurdering | Resultat | Begrunnelse |", "|---|---|---|",
+    ])
+    for label, item in rows:
         lines.append(f"| {label} | {item['status']} | {comment_cell(item['reason'])} |")
 
     findings = assessment["finding_dispositions"]
     if findings:
-        lines.extend(["", "<details><summary>Gjennomgang av review og svar</summary>", ""])
+        lines.extend(["", "**Gjennomgang av review og svar**", ""])
         for item in findings[:15]:
             lines.append(f"- {comment_cell(item['finding_id'])} · {item['disposition']} · "
                          + comment_cell(item["reason"]))
-        if len(findings) > 15:
-            lines.append("Se alle funn i PR risk assessment.")
-        lines.extend(["", "</details>"])
 
-    lines.append(f"\nRisiko **{assessment['risk']}** · Se PR risk assessment for detaljer og kildehenvisninger.")
+    lines.extend(["", "Se PR risk assessment for alle funn og kildehenvisninger.", "", "</details>"])
     return "\n".join(lines)
 
 
