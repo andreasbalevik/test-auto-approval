@@ -245,7 +245,15 @@ def write_artifacts(number, assessment, context_fingerprint, identity, stale, ou
     return summary
 
 
-def assess_pull_request(github, model, number, force=False, directory="risk-results"):
+def assess_pull_request(github, model, number, force=False, directory="risk-results", pending=None):
+    def comment(status, assessment=None, reason=None):
+        body = gate_comment(head, status, assessment, reason)
+        create = status != "WAITING"
+        if pending is None:
+            github.update_gate_comment(number, body, create=create)
+        else:
+            pending.append({"number": number, "head": head, "body": body, "create": create})
+
     previous = None
     context = None
     head = "unknown"
@@ -272,7 +280,7 @@ def assess_pull_request(github, model, number, force=False, directory="risk-resu
             assessment = unknown_assessment(head, "PR head, base, review, thread, source or CI context changed; reassess.")
     except Waiting as wait:
         try:
-            github.update_gate_comment(number, gate_comment(head, "WAITING", reason=str(wait)), create=False)
+            comment("WAITING", reason=str(wait))
         except AssessmentError:
             return "publication_failed"
         return "WAITING · " + str(wait)
@@ -311,15 +319,33 @@ def assess_pull_request(github, model, number, force=False, directory="risk-resu
         status = gate_status(assessment, stale)
         reason = "Grunnlaget har endret seg. Venter på ny vurdering." if stale else None
         if latest.get("state") == "open":
-            github.update_gate_comment(
-                number, gate_comment(head, status, assessment, reason), create=not stale,
-            )
+            comment(status, assessment, reason)
     except (AssessmentError, KeyError, TypeError, AttributeError):
         assessment = unknown_assessment(head, "Gate publication failed; human approval is still required.")
         outcome = "publication_failed"
 
     write_artifacts(number, assessment, context_fingerprint, model.identity, stale, outcome, directory)
     return outcome
+
+
+def publish_comments(github, pending):
+    for item in pending:
+        number = item["number"]
+        if type(number) is not int or number <= 0:
+            raise AssessmentError("Invalid PR number.")
+
+        latest = github.pull_request(number)
+        if latest["state"] != "open":
+            continue
+
+        head = latest["head"]["sha"]
+        if head != item["head"] or latest.get("draft") or (
+            item["create"] and any(t.get("isResolved") is not True for t in github.threads(number))
+        ):
+            text = gate_comment(head, "WAITING", reason="Venter på en ny vurdering.")
+            github.update_gate_comment(number, text, create=False)
+        else:
+            github.update_gate_comment(number, item["body"], create=item["create"])
 
 
 def main(environment=None):
@@ -335,6 +361,10 @@ def main(environment=None):
             environment.get("GITHUB_API_URL", "https://api.github.com"),
             environment.get("GITHUB_GRAPHQL_URL", "https://api.github.com/graphql"),
         )
+        if "GATE_COMMENTS" in environment:
+            publish_comments(github, json.loads(environment["GATE_COMMENTS"]))
+            return 0
+
         requested = environment.get("PR_NUMBER", "")
         if requested and (
             not re.fullmatch(r"[1-9][0-9]*", requested)
@@ -343,12 +373,18 @@ def main(environment=None):
             raise AssessmentError("PR_NUMBER must be a positive GitHub PR number.")
         numbers = [int(requested)] if requested else github.open_pull_requests()
         force = environment.get("RISK_FORCE", "").lower() == "true"
+        output = environment.get("GITHUB_OUTPUT")
+        pending = [] if output else None
         failed = False
         for number in numbers:
-            outcome = assess_pull_request(github, model, number, force)
+            outcome = assess_pull_request(github, model, number, force, pending=pending)
             failed = failed or outcome == "publication_failed"
             # No model response, PR body, code, endpoint or exception text reaches stdout.
             print("PR " + str(number) + ": " + outcome)
+        if output:
+            with open(output, "a", encoding="utf-8") as stream:
+                print("comments=" + json.dumps(pending, ensure_ascii=False), file=stream)
+
         return 1 if failed else 0
     except AssessmentError:
         write_artifacts(

@@ -20,7 +20,8 @@ on:
 permissions:
   contents: read
   pull-requests: read
-  issues: write
+  issues: read
+  statuses: read
   actions: read
   checks: write
 
@@ -30,6 +31,8 @@ concurrency:
 
 jobs:
   assess:
+    outputs:
+      comments: ${{ steps.evaluate.outputs.comments }}
     environment:
       name: AIVAR_BASE_URL
       deployment: false
@@ -48,6 +51,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Assess current PR context
+        id: evaluate
         run: |
           : "${AIVAR_API_KEY:?Missing AIVAR_API_KEY}"
           : "${AIVAR_BASE_URL:?Missing AIVAR_BASE_URL}"
@@ -71,3 +75,25 @@ jobs:
           path: risk-results/
           if-no-files-found: ignore
           retention-days: 14
+
+  publish:
+    name: Publish gate comment
+    needs: assess
+    if: needs.assess.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Update PR comments
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GATE_COMMENTS: ${{ needs.assess.outputs.comments }}
+        run: |
+          : "${GATE_COMMENTS:?Missing gate results}"
+          python3 scripts/risk_review.py

@@ -530,6 +530,25 @@ class PublicationSafetyTests(unittest.TestCase):
                                    "https://api.github.com/repos/example/project/check-runs"}
                             for _, url in mutations))
 
+    def test_only_publisher_writes_comment_and_it_rechecks_head_and_threads(self):
+        http = SyntheticHttp()
+        github = synthetic_github(http)
+        pending = []
+        engine.assess_pull_request(github, engine.Model(http, ENV), 1, pending=pending)
+        self.assertFalse(http.comments)
+        engine.publish_comments(github, pending)
+        self.assertIn("APPROVED", http.comments[0]["body"])
+
+        http.pr["head"]["sha"] = OTHER
+        engine.publish_comments(github, pending)
+        self.assertIn("WAITING", http.comments[0]["body"])
+        http.pr["head"]["sha"] = HEAD
+        http.threads = [{"id": "t", "isResolved": False, "comments": {
+            "nodes": [], "pageInfo": {"hasNextPage": False},
+        }}]
+        engine.publish_comments(github, pending)
+        self.assertNotIn("APPROVED", http.comments[0]["body"])
+
     def test_waits_without_model_or_publication_until_reviews_and_ci_are_ready(self):
         for blocker in ("missing", "old", "dismissed", "changes", "pending", "failed", "draft"):
             with self.subTest(blocker=blocker):

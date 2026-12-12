@@ -14,7 +14,7 @@ STATUSES = {"PASS", "CONCERN", "FAIL", "UNKNOWN"}
 COPILOT_LOGINS = {"copilot-pull-request-reviewer[bot]", "copilot"}
 NOTIFICATION_CHECKS = {
     CHECK_NAME.lower(), "risk-review", "assess-risk", "risk event notification",
-    "review event notification", "risk review events",
+    "review event notification", "risk review events", "publish gate comment",
 }
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 
