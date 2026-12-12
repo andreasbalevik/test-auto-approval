@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test frontend/*.test.js",
+    "test:gate": "python3 -m unittest discover -s tests -v",
     "start": "python3 -m http.server 8000 --bind 127.0.0.1"
   },
   "dependencies": {
