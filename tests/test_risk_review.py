@@ -46,11 +46,11 @@ def context_fixture():
         "pr": {
             "number": 1, "title": "Synthetic text change", "body": "Test data only",
             "head_sha": HEAD, "base_sha": BASE, "merge_sha": None,
-            "changed_files": [{"filename": "app.py", "changes": 2,
+            "changed_files": [{"filename": "frontend/app.js", "changes": 2,
                                "additions": 1, "deletions": 1,
                                "patch": "@@ -1 +1 @@\n-old\n+new"}],
         },
-        "sources": {HEAD: {"app.py": "new\n"}, BASE: {"app.py": "old\n"}},
+        "sources": {HEAD: {"frontend/app.js": "new\n", "frontend/app.test.js": "assert.ok(result)\n"}, BASE: {"frontend/app.js": "old\n"}},
         "reviews": [{"id": 1, "is_copilot_code_review": True,
                      "user": {"login": "copilot", "type": "Bot"},
                      "commit_id": HEAD, "state": "COMMENTED",
@@ -63,21 +63,21 @@ def context_fixture():
 
 
 def answer_fixture():
-    code = {"path": "app.py", "line": 1, "commit_sha": HEAD}
+    code = {"path": "frontend/app.js", "line": 1, "commit_sha": HEAD}
     questions = {
         name: {"status": "PASS", "reason": "Synthetic evidence is sufficient.",
                "references": [copy.deepcopy(code)]}
         for name in ("q1", "q2", "q3", "q4", "q5")
     }
     questions["q1"]["references"] = [{"kind": "review", "id": "1"}]
-    questions["q4"]["references"] = [{"kind": "check", "id": "9"}, code]
+    questions["q4"]["references"] = [{"kind": "check", "id": "9"}, {**code, "path": "frontend/app.test.js"}]
     return {"commit_sha": HEAD, "questions": questions, "finding_dispositions": []}
 
 
 def add_finding(context):
     context["review_comments"].append({
         "id": 11, "pull_request_review_id": 1, "body": "Check the error path.",
-        "path": "app.py", "line": 1, "commit_id": HEAD,
+        "path": "frontend/app.js", "line": 1, "commit_id": HEAD,
         "user": {"type": "Bot", "login": "copilot"},
     })
     context["threads"].append({
@@ -93,13 +93,71 @@ def add_finding(context):
 def disposition(kind):
     return {"finding_id": "review_comment:11", "disposition": kind,
             "reason": "Synthetic disposition.",
-            "references": [{"path": "app.py", "line": 1, "commit_sha": HEAD}]}
+            "references": [{"path": "frontend/app.js", "line": 1, "commit_sha": HEAD}]}
 
 
 class RiskPolicyTests(unittest.TestCase):
     def test_only_five_evidenced_passes_yield_low_candidate_risk(self):
         result = policy.parse_assessment(json.dumps(answer_fixture()), context_fixture())
         self.assertEqual("LOW", result["risk"])
+
+    def test_five_passes_need_changed_lines_for_every_file_and_real_test_evidence(self):
+        for gap in ("context_line", "missing_file", "base_only", "unrelated_ci", "no_test", "import", "no_review"):
+            context = context_fixture()
+            answer = answer_fixture()
+            questions = answer["questions"]
+            if gap == "context_line":
+                context["sources"][HEAD]["frontend/app.js"] += "unchanged"
+                questions["q2"]["references"][0]["line"] = 2
+            elif gap == "missing_file":
+                context["pr"]["changed_files"].append({"filename": "frontend/todos.js", "patch": "@@ -0,0 +1 @@\n+x"})
+            elif gap == "base_only":
+                questions["q5"]["references"][0]["commit_sha"] = BASE
+            elif gap == "unrelated_ci":
+                context["ci"].append({"kind": "check", "name": "Lint", "id": "10", "state": "PASS"})
+                questions["q4"]["references"][0]["id"] = "10"
+            elif gap == "import":
+                context["sources"][HEAD]["frontend/app.test.js"] = "import assert from 'node:assert';"
+            elif gap == "no_test":
+                questions["q4"]["references"][1]["path"] = "frontend/app.js"
+            else:
+                add_finding(context)
+                answer["finding_dispositions"] = [disposition("fixed")]
+                questions["q1"]["references"] = [{"kind": "issue_comment", "id": "20"}]
+
+            with self.subTest(gap=gap):
+                result = policy.parse_assessment(json.dumps(answer), context)
+                self.assertEqual("UNKNOWN", result["risk"])
+
+    def test_resolved_human_feedback_still_requires_an_individual_assessment(self):
+        context = context_fixture()
+        add_finding(context)
+        context["review_comments"][0].update(user={"type": "User", "login": "alice"}, pull_request_review_id=2)
+        with self.assertRaises(policy.AssessmentError):
+            policy.parse_assessment(json.dumps(answer_fixture()), context)
+
+    def test_unclassified_files_and_removed_test_coverage_require_human_review(self):
+        for path in ("infra/deploy.sh", "frontend/app.test.js", "frontend/config.json"):
+            context = context_fixture()
+            context["pr"]["changed_files"][0]["filename"] = path
+            with self.subTest(path=path):
+                result = policy.parse_assessment(json.dumps(answer_fixture()), context)
+                self.assertEqual("CONCERN", result["questions"]["q3"]["status"])
+
+    def test_a_new_test_must_cite_its_new_assertion_and_leave_other_tests_intact(self):
+        path = "frontend/app.test.js"
+        context = context_fixture()
+        file = context["pr"]["changed_files"][0]
+        file.update(filename=path, deletions=0, additions=3,
+                    patch="@@ -1 +1,4 @@\n assert.ok(result)\n+it('limit', () => {\n+  assert.equal(n, 120);\n+});")
+        context["sources"][HEAD][path] += "it('limit', () => {\n  assert.equal(n, 120);\n});"
+        answer = answer_fixture()
+        answer["questions"]["q2"]["references"][0].update(path=path, line=2)
+        self.assertEqual("UNKNOWN", policy.parse_assessment(json.dumps(answer), context)["risk"])
+        answer["questions"]["q4"]["references"][1]["line"] = 3
+        self.assertEqual("LOW", policy.parse_assessment(json.dumps(answer), context)["risk"])
+        file.update(patch="@@ -1 +1,3 @@\n+/*\n assert.ok(result)\n+*/", additions=2)
+        self.assertEqual("MEDIUM", policy.parse_assessment(json.dumps(answer), context)["risk"])
 
     def test_fail_then_unknown_then_concern_determine_risk(self):
         for statuses, expected in [
@@ -125,7 +183,7 @@ class RiskPolicyTests(unittest.TestCase):
             lambda result: result["questions"]["q2"]["references"][0].update(path="missing.py"),
             lambda result: result["questions"]["q2"]["references"][0].update(commit_sha=OTHER),
             lambda result: result["questions"]["q1"].update(references=[{"kind": "review", "id": "99"}]),
-            lambda result: result["questions"]["q4"].update(references=[{"path": "app.py", "line": 1, "commit_sha": HEAD}]),
+            lambda result: result["questions"]["q4"].update(references=[{"path": "frontend/app.js", "line": 1, "commit_sha": HEAD}]),
         ]
         for mutation in mutations:
             result = answer_fixture()
@@ -189,7 +247,7 @@ class RiskPolicyTests(unittest.TestCase):
                 "login": "copilot", "__typename": "Bot"},
         }]})
         self.assertEqual({"review:2", "thread_comment:node-3"},
-                         {finding["id"] for finding in policy.copilot_findings(context)})
+                         {finding["id"] for finding in policy.review_findings(context)})
         with self.assertRaises(policy.AssessmentError):
             policy.parse_assessment(json.dumps(answer_fixture()), context)
 
@@ -272,7 +330,7 @@ class SyntheticHttp:
     def __init__(self):
         self.requests = []
         self.published = []
-        self.pr = {"head": {"sha": HEAD}, "base": {"sha": BASE}, "state": "open", "draft": False,
+        self.pr = {"changed_files": 1, "head": {"sha": HEAD}, "base": {"sha": BASE}, "state": "open", "draft": False,
                    "title": "Synthetic PR", "body": "Synthetic context", "merge_commit_sha": None}
         self.checks = [{"id": 9, "name": "Tests", "status": "completed", "conclusion": "success",
                         "head_sha": HEAD, "app": {"id": 1, "slug": "github-actions"},
@@ -291,7 +349,7 @@ class SyntheticHttp:
         self.threads = []
         self.reviews = context_fixture()["reviews"]
         self.tree_truncated = False
-        self.blob_bytes = b"synthetic source\n"
+        self.blob_bytes = b"assert.ok(result)\n"
         self.patch = "@@ -1 +1 @@\n-old\n+new"
         self.model_content = json.dumps(answer_fixture())
         self.model_error = None
@@ -318,15 +376,17 @@ class SyntheticHttp:
         if path.startswith("/actions/runs/200/attempts/1/jobs?"):
             return {"jobs": copy.deepcopy(self.jobs)}
         if path.startswith("/pulls/1/files?"):
-            return [{"filename": "app.py", "changes": 2, "additions": 1, "deletions": 1,
+            return [{"filename": "frontend/app.js", "changes": 2, "additions": 1, "deletions": 1,
                      "patch": self.patch}]
         if "/check-runs?" in path:
             return {"check_runs": copy.deepcopy(self.checks)}
         if path.endswith("/statuses?per_page=100&page=1"):
             return []
         if path.startswith("/git/trees/"):
-            return {"truncated": self.tree_truncated, "tree": [{"type": "blob", "path": "app.py",
-                                                                     "sha": BLOB, "size": len(self.blob_bytes)}]}
+            return {"truncated": self.tree_truncated, "tree": [
+                {"type": "blob", "path": path, "sha": BLOB, "size": len(self.blob_bytes)}
+                for path in ("frontend/app.js", "frontend/app.test.js")
+            ]}
         if path == "/git/blobs/" + BLOB:
             return {"sha": BLOB, "encoding": "base64", "content": base64.b64encode(self.blob_bytes).decode()}
         if path.startswith("/pulls/1/reviews?"):
@@ -357,11 +417,17 @@ class GitHubContextTests(unittest.TestCase):
         http = SyntheticHttp()
         context, _ = synthetic_github(http).capture(1)
         self.assertEqual({HEAD, BASE}, set(context["sources"]))
-        self.assertEqual("synthetic source\n", context["sources"][HEAD]["app.py"])
+        self.assertEqual("assert.ok(result)\n", context["sources"][HEAD]["frontend/app.js"])
         self.assertTrue(all(request[2] == ENV["GITHUB_TOKEN"] for request in http.requests))
         self.assertTrue(any("/git/trees/" + BASE in request[1] for request in http.requests))
         self.assertTrue(any("/git/trees/" + HEAD in request[1] for request in http.requests))
         self.assertEqual([], http.published)
+
+    def test_missing_changed_files_cannot_be_assessed_as_a_complete_diff(self):
+        http = SyntheticHttp()
+        http.pr["changed_files"] = 2
+        with self.assertRaises(policy.AssessmentError):
+            synthetic_github(http).capture(1)
 
     def test_truncated_tree_binary_blob_missing_patch_or_context_limit_fails_closed(self):
         for mutation in (lambda http: setattr(http, "tree_truncated", True),
@@ -557,6 +623,26 @@ class PublicationSafetyTests(unittest.TestCase):
         engine.publish_comments(github, pending)
         self.assertNotIn("APPROVED", http.comments[0]["body"])
 
+    def test_ci_failure_or_new_comment_during_handoff_invalidates_approval(self):
+        for change in ("ci", "comment", "prompt"):
+            http = SyntheticHttp()
+            github = synthetic_github(http)
+            pending = []
+            engine.assess_pull_request(github, engine.Model(http, ENV), 1, pending=pending)
+            engine.publish_comments(github, pending)
+            if change == "ci":
+                http.checks[0]["conclusion"] = "failure"
+            elif change == "prompt":
+                pending[0]["identity"]["review_sha256"] = "old"
+                # Reproduce an internally consistent record from an earlier prompt.
+                pending[0]["fingerprint"] = policy.fingerprint(github.capture(1)[0], pending[0]["identity"])
+            else:
+                http.comments.append({"id": 5, "body": "This breaks the export.", "user": {"login": "alice"}})
+                http.comments.reverse()
+            with self.subTest(change=change):
+                engine.publish_comments(github, pending)
+                self.assertIn("WAITING", http.comments[-1]["body"])
+
     def test_waits_without_model_or_publication_until_reviews_and_ci_are_ready(self):
         for blocker in ("missing", "old", "dismissed", "changes", "pending", "failed", "draft"):
             with self.subTest(blocker=blocker):
@@ -682,7 +768,8 @@ class PublicationSafetyTests(unittest.TestCase):
     def test_complete_unchanged_checks_deduplicate_but_unknown_and_force_retry(self):
         context = context_fixture()
         identity = {"model": "synthetic", "base_url": "https://model.invalid"}
-        check = {"name": policy.CHECK_NAME, "external_id": policy.fingerprint(context, identity),
+        check = {"id": 7, "head_sha": HEAD, "app": {"slug": "github-actions"},
+                 "name": policy.CHECK_NAME, "external_id": policy.fingerprint(context, identity),
                  "status": "completed", "conclusion": "neutral", "output": {"title": "Risk: LOW"}}
         for title, force, skip in (("Risk: LOW", False, True), ("Risk: UNKNOWN", False, False),
                                    ("Risk: LOW", True, False)):
@@ -698,6 +785,15 @@ class PublicationSafetyTests(unittest.TestCase):
                 self.assertEqual("deduplicated" if skip else "published", outcome)
                 self.assertEqual(not skip, model.assess.called)
                 self.assertEqual(not skip, github.publish_check.called)
+
+    def test_an_old_low_cannot_override_a_newer_unknown_or_come_from_another_app(self):
+        context = context_fixture()
+        low = {"id": 1, "name": policy.CHECK_NAME, "head_sha": HEAD, "external_id": "digest",
+               "app": {"slug": "github-actions"}, "status": "completed", "conclusion": "neutral",
+               "output": {"title": "Risk: LOW", "text": json.dumps(answer_fixture())}}
+        newer = {**low, "id": 2, "conclusion": "action_required"}
+        for checks in ([low, newer], [{**low, "app": {"slug": "other"}}], [{**low, "head_sha": OTHER}]):
+            self.assertIsNone(engine.reusable_assessment(checks, "digest", context))
 
     def test_publication_failure_is_recorded_and_never_approves(self):
         http = SyntheticHttp()
@@ -783,7 +879,7 @@ class RuntimeArtifactsTests(unittest.TestCase):
         self.assertEqual(HEAD, audit["commit_sha"])
         self.assertEqual(digest, result["fingerprint"])
         self.assertIn(policy.DISCLAIMER, summary)
-        self.assertIn('"path": "app.py"', summary)
+        self.assertIn('"path": "frontend/app.js"', summary)
         self.assertNotIn(ENV["AIVAR_API_KEY"], summary)
         self.assertNotIn("API_KEY", json.dumps(result))
 

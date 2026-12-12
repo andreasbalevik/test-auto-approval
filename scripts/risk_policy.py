@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 
-ENGINE_VERSION = "phase1-3"
+ENGINE_VERSION = "phase1-4"
 EXPECTED_CI_WORKFLOW = ".github/workflows/ci.yml"
 EXPECTED_CI_NAME = "CI"
 EXPECTED_TEST_JOB = "Tests"
@@ -71,37 +71,18 @@ def require_reviews(context):
         raise Waiting("Det finnes aktive krav om endringer.")
 
 
-def copilot_findings(context):
-    reviews = {str(review["id"]): review for review in context["reviews"] if is_copilot(review)}
+def review_findings(context):
+    # Review summaries can contain concerns even without inline comments.
     findings = []
-
-    for review_id, review in reviews.items():
-        if review.get("body", "").strip():
-            findings.append({"id": "review:" + review_id, "kind": "review", "data": review})
-
-    for comment in context["review_comments"]:
-        if (
-            str(comment.get("pull_request_review_id")) in reviews
-            or is_copilot_author(comment.get("user", {}))
-        ) and comment.get("body", "").strip():
-            findings.append({
-                "id": "review_comment:" + str(comment["id"]),
-                "kind": "review_comment", "data": comment,
-            })
-
-    # GraphQL can expose comments no longer present in the REST listing.
     rest_ids = {str(comment["id"]) for comment in context["review_comments"]}
+    for kind, items in (("review", context["reviews"]), ("review_comment", context["review_comments"])):
+        for item in items:
+            if (item.get("body") or "").strip():
+                findings.append({"id": f"{kind}:{item['id']}", "kind": kind, "data": item})
+
     for thread in context["threads"]:
         for comment in thread["comments"]:
-            author = comment.get("author") or {}
-            if (
-                comment.get("body", "").strip()
-                and (comment.get("isCopilotCodeReview") is True or (
-                    author.get("__typename") == "Bot"
-                    and author.get("login", "").lower() in COPILOT_LOGINS
-                ))
-                and str(comment.get("databaseId")) not in rest_ids
-            ):
+            if str(comment.get("databaseId")) not in rest_ids and (comment.get("body") or "").strip():
                 findings.append({
                     "id": "thread_comment:" + str(comment["id"]),
                     "kind": "thread_comment", "data": comment,
@@ -110,19 +91,57 @@ def copilot_findings(context):
     return findings
 
 
-def is_control_plane(path):
-    lowered = path.lower()
-    return (
-        lowered.startswith((".github/", "scripts/", "tests/risk", "tests/test_risk"))
-        or lowered in {
-            "codeowners", ".aivar.json", "aivar.json", "risk-policy.json",
-            "package.json", "package-lock.json",
-        }
-        or any(term in lowered for term in (
-            "aivar", "risk_config", "risk-config", "approval", "model_config", "model-config",
-        ))
-        or lowered.rsplit("/", 1)[-1] in {"model.json", "model.yml", "model.yaml", ".env"}
-    )
+def is_frontend_test(path):
+    return bool(re.fullmatch(r"frontend/[a-zA-Z0-9_-]+\.test\.js", path))
+
+
+def requires_manual_review(file):
+    # Only the known example app and additive tests are within this pilot.
+    path = file["filename"]
+    if file.get("previous_filename") or file.get("status") in {"renamed", "removed"}:
+        return True
+    if is_frontend_test(path):
+        # Limit test edits to a single contiguous addition of a standalone test.
+        rows = file.get("patch", "").split("\n")
+        inserted = [i for i, row in enumerate(rows) if row.startswith("+")]
+        if file.get("deletions") != 0 or not inserted:
+            return True
+
+        block = "\n".join(rows[i][1:] for i in inserted).strip()
+        return not (
+            inserted[-1] - inserted[0] + 1 == len(inserted)
+            and block.startswith("it(") and block.endswith("});")
+            and "/*" not in block and "*/" not in block
+        )
+    return path not in {"frontend/app.js", "frontend/todos.js", "frontend/index.html", "frontend/styles.css"}
+
+
+def added_lines(file):
+    """Return the nonblank HEAD lines introduced by a unified diff."""
+    line = None
+    added = []
+    for row in file.get("patch", "").split("\n"):
+        if row.startswith("@@"):
+            match = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", row)
+            if not match:
+                return []
+            line = int(match[1])
+        elif line is not None and row.startswith(("+", " ")):
+            if row.startswith("+") and row[1:].strip():
+                added.append(line)
+            line += 1
+
+    return added
+
+
+def test_assertions(context):
+    """Candidate assertion lines in files matched by the repository's npm test command."""
+    sources = context["sources"][context["pr"]["head_sha"]]
+    return {
+        path: [number for number, line in enumerate(source.splitlines(), 1)
+               if re.match(r"^\s*assert(?:\.\w+)?\s*\(", line)]
+        for path, source in sources.items() if is_frontend_test(path)
+    }
 
 
 def ci_status(context):
@@ -274,7 +293,7 @@ def parse_assessment(raw, context):
         dispositions = result["finding_dispositions"]
         if not isinstance(dispositions, list):
             raise AssessmentError("Invalid finding dispositions.")
-        expected_ids = {finding["id"] for finding in copilot_findings(context)}
+        expected_ids = {finding["id"] for finding in review_findings(context)}
         actual_ids = []
 
         for disposition in dispositions:
@@ -299,16 +318,7 @@ def parse_assessment(raw, context):
                     raise AssessmentError("Handled finding requires head source evidence.")
 
         if len(actual_ids) != len(set(actual_ids)) or set(actual_ids) != expected_ids:
-            raise AssessmentError("Every Copilot finding must be dispositioned exactly once.")
-
-        if not expected_ids and not any(
-            reference.get("kind") == "review"
-            and str(reference.get("id")) in {
-                str(review["id"]) for review in current_copilot_reviews(context)
-            }
-            for reference in questions["q1"]["references"]
-        ):
-            raise AssessmentError("Q1 with no findings requires current Copilot review evidence.")
+            raise AssessmentError("Every review item must be dispositioned exactly once.")
 
         for name in ("q2", "q3", "q5"):
             if context["pr"]["changed_files"] and not any(
@@ -338,25 +348,69 @@ def enforce_policy(result, context):
             status = "FAIL" if disposition["disposition"] == "unresolved" else "UNKNOWN"
             if questions["q1"]["status"] != "FAIL":
                 questions["q1"] = {
-                    "status": status, "reason": "A Copilot finding is " + disposition["disposition"] + ".",
+                    "status": status, "reason": "A review item is " + disposition["disposition"] + ".",
                     "references": disposition["references"],
                 }
 
-    protected = [
-        file["filename"] for file in context["pr"]["changed_files"]
-        if is_control_plane(file["filename"]) or is_control_plane(file.get("previous_filename", ""))
-    ]
-    if protected and questions["q3"]["status"] == "PASS":
+    files = context["pr"]["changed_files"]
+    if (not files or any(requires_manual_review(file) for file in files)) and questions["q3"]["status"] == "PASS":
         questions["q3"]["status"] = "CONCERN"
-        questions["q3"]["reason"] = "Control-plane files changed; independent human review is required."
+        questions["q3"]["reason"] = "Endringen går utenfor det avgrensede området for automatisk godkjenning."
 
     status, reason = ci_status(context)
     if status != "PASS" and questions["q4"]["status"] != "FAIL":
         questions["q4"]["status"] = status
         questions["q4"]["reason"] = reason
 
+    if risk_from_questions(questions) == "LOW":
+        verify_pass_evidence(questions, context)
+
     result["risk"] = risk_from_questions(questions)
     return result
+
+
+def verify_pass_evidence(questions, context):
+    head = context["pr"]["head_sha"]
+
+    def citations(key, kind):
+        return {str(ref["id"]) for ref in questions[key]["references"] if ref.get("kind") == kind}
+
+    def head_lines(key):
+        return {(ref["path"], ref["line"]) for ref in questions[key]["references"]
+                if ref.get("commit_sha") == head}
+
+    def missing(key, reason):
+        questions[key].update(status="UNKNOWN", reason=reason)
+
+    current_ids = {str(review["id"]) for review in current_copilot_reviews(context)}
+    if not current_ids.intersection(citations("q1", "review")):
+        missing("q1", "Mangler henvisning til Copilot-review av siste commit.")
+
+    files = context["pr"]["changed_files"]
+    cited = head_lines("q2")
+    for file in files:
+        changes = {(file["filename"], line) for line in added_lines(file)}
+        if not changes.intersection(cited):
+            missing("q2", "Mangler henvisning til en endret linje i " + file["filename"])
+            break
+
+    for key in ("q3", "q5"):
+        if not head_lines(key):
+            missing(key, "Mangler kodehenvisning til siste commit.")
+
+    tests = {str(item["id"]) for item in context["ci"] if is_expected_test_ci(item, context)}
+    if not tests.intersection(citations("q4", "check")):
+        missing("q4", "Mangler henvisning til den verifiserte Tests-jobben.")
+        return
+
+    assertions = test_assertions(context)
+    evidence = {(path, line) for path, line in head_lines("q4") if line in assertions.get(path, [])}
+    if not evidence:
+        missing("q4", "Mangler henvisning til hva testen faktisk sjekker på siste commit.")
+    for file in files:
+        path = file["filename"]
+        if is_frontend_test(path) and evidence.isdisjoint((path, line) for line in added_lines(file)):
+            missing("q4", "Mangler henvisning til hva den nye testen sjekker i " + path)
 
 
 def fingerprint(context, model_identity):

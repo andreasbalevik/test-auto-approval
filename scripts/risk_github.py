@@ -405,6 +405,8 @@ class GitHub:
                     raise Waiting(reason)
 
             files = self.pages("/pulls/" + str(number) + "/files")
+            if not files or len(files) != pr.get("changed_files"):
+                raise AssessmentError("The changed file list is empty or incomplete.")
             for file in files:
                 if file.get("changes", 0) and not isinstance(file.get("patch"), str):
                     raise AssessmentError("A changed file has no complete text patch.")
